@@ -37,8 +37,8 @@ static int filewrite(void* buf, size_t size, char* outfile) {
     return 0;
 }
 
-int dumper(char* infile, int requested) {
-    size_t header_size = sizeof(struct mach_header_64);
+int dumper(char* infile, int requested, cpu_type_t arch) {
+    size_t header_size = arch == CPU_TYPE_ARM ? sizeof(struct mach_header) : sizeof(struct mach_header_64);
     void* header_buf = malloc(header_size);
 
     FILE* fp = fopen(infile, "r");
@@ -72,23 +72,25 @@ int dumper(char* infile, int requested) {
             size_t fh_arch_sz = sizeof(struct fat_arch);
             void* fh_arch_buf = malloc(fh_arch_sz);
 
-            /* get first arch from fat mach-o */
+            /* find the requested arch in the fat mach-o */
             fileread(fp, fh_arch_offset, fh_arch_sz, fh_arch_buf);
             struct fat_arch* fa = fh_arch_buf;
             printf("cpu_type: %#x\n", fa->cputype);
 
-            /* hardcoding arm64 */
-            if (ntohl(fa->cputype) == CPU_TYPE_ARM64) {
-                header_offset = ntohl(fa->offset);
-                fileread(fp, header_offset, header_size, header_buf);
-                printf("offset: %#x\n", header_offset);
-                break;
-            }
             fh_arch_offset += fh_arch_sz;
+
+            // if requested arch does not match, continue
+            if (ntohl(fa->cputype) != arch)
+                continue;
+
+            header_offset = ntohl(fa->offset);
+            fileread(fp, header_offset, header_size, header_buf);
+            printf("offset: %#x\n", header_offset);
+            break;
         }
     }
 
-    struct mach_header_64* machoheader = header_buf;
+    struct mach_header* machoheader = header_buf;
 
     printf("mach magic %#x\n", machoheader->magic);
 
@@ -129,25 +131,24 @@ int dumper(char* infile, int requested) {
     printf("blob count %u\n", blob_count);
 
     for (int i = 0; i < blob_count; i++) {
-        uint32_t type = ntohl(cs_blob->index[i].type);
-        uint32_t offset = ntohl(cs_blob->index[i].offset);
+        CS_GenericBlob* blob = (CS_GenericBlob*)((uint8_t*)cs_blob + ntohl(cs_blob->index[i].offset));
+        uint32_t type = ntohl(blob->magic);
+        size_t size = ntohl(blob->length);
         printf("type %#x\n", type);
-        printf("offset %#x\n", offset);
+        printf("size %#zx\n", size);
 
         if (type == CSSLOT_CODEDIRECTORY && (requested & DUMP_CD)) {
-            CS_GenericBlob* blob = (CS_GenericBlob*)((uint8_t*)cs_blob + offset);
             char* outfile;
             asprintf(&outfile, "%s-cd.bin", infile);
-            filewrite(blob, ntohl(blob->length), outfile);
+            filewrite(blob, size, outfile);
             free(outfile);
         }
 
         /* if we're the CMS blob */
         if (type == CSSLOT_SIGNATURESLOT && (requested & DUMP_CMS)) {
-            CS_GenericBlob* blob = (CS_GenericBlob*)((uint8_t*)cs_blob + offset);
             char* outfile;
             asprintf(&outfile, "%s-cms.bin", infile);
-            filewrite(blob, ntohl(blob->length), outfile);
+            filewrite(blob, size, outfile);
             free(outfile);
         }
     }
@@ -159,18 +160,30 @@ int dumper(char* infile, int requested) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 3 && argc != 4) {
-        printf("%s <file> [--cd] [--cms]\n", argv[0]);
+    if (argc < 3 || argc > 6) {
+        printf("%s <file> [--arch armv7|arm64] [--cd] [--cms]\n", argv[0]);
         return 0;
     }
     char* file = argv[1];
     int requested = 0;
+    cpu_type_t arch = CPU_TYPE_ARM64;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--cd")) {
             requested |= DUMP_CD;
         } else if (!strcmp(argv[i], "--cms")) {
             requested |= DUMP_CMS;
+        } else if (!strcmp(argv[i], "--arch")) {
+            if (++i >= argc)
+                return 1;
+            if (!strcmp(argv[i], "armv7")) {
+                arch = CPU_TYPE_ARM;
+            } else if (!strcmp(argv[i], "arm64")) {
+                arch = CPU_TYPE_ARM64;
+            } else {
+                printf("Wrong arch?");
+                return 1;
+            }
         }
     }
-    dumper(file, requested);
+    dumper(file, requested, arch);
 }
