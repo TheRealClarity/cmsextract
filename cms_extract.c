@@ -132,7 +132,7 @@ int dumper(char* infile, int requested, cpu_type_t arch) {
 
     for (int i = 0; i < blob_count; i++) {
         CS_GenericBlob* blob = (CS_GenericBlob*)((uint8_t*)cs_blob + ntohl(cs_blob->index[i].offset));
-        uint32_t type = ntohl(blob->magic);
+        uint32_t type = ntohl(cs_blob->index[i].type);
         size_t size = ntohl(blob->length);
         printf("type %#x\n", type);
         printf("size %#zx\n", size);
